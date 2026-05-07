@@ -1,3 +1,6 @@
+# .env
+.env
+
 # YOLO weights and training outputs
 *.pt
 runs/
