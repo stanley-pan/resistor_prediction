@@ -7,6 +7,8 @@ runs/
 
 # Datasets (large — download via notebook)
 data/
+Resistor-recognition-1/
+resistor-color-detection-1/
 Resistor-Color-Band-Detection-1/
 
 # Generated data configs (contain absolute paths, machine-specific)
