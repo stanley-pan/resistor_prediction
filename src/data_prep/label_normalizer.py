@@ -125,7 +125,7 @@ def normalize_dataset_labels(yaml_path: Path) -> dict[int, float]:
     """
     read a yolo data.yaml, parse its class names → canonical e24 ohm floats
 
-    returns {class_id: snapped_ohms}; unmappable classes map to None and are logged
+    returns {class_id: snapped_ohms}; unmappable classes are skipped and logged
     """
     try:
         import yaml as _yaml
@@ -143,6 +143,9 @@ def normalize_dataset_labels(yaml_path: Path) -> dict[int, float]:
         ohms = parse_label_to_ohms(str(name))
         if ohms is None:
             print(f"  [WARN] could not parse class '{name}' (id={i})")
+            continue
+        if ohms <= 0:
+            print(f"  [WARN] skipping class '{name}' (id={i}) — parsed to {ohms} ohms")
             continue
         snapped = snap_to_e24(ohms)
         result[i] = snapped
