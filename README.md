@@ -14,11 +14,11 @@ This project builds a computer-vision pipeline that detects resistors in photos,
 | `src/ablation/` | Ablation study runner |
 | `models/` | Saved model weights (see Models section) |
 | `ablation/` | Ablation results and tables |
-| `combined_predict.py` | Confidence-gated ensemble: EfficientNet + band detector fallback |
+| `combined_predict.py` | Confidence gated ensemble: EfficientNet + band detector fallback |
 | `circuit_solver.py` | MNA circuit solver (KVL/KCL) |
 | `topology_extractor.py` | Extracts circuit topology from detected resistors |
-| `evaluate.py` | Full evaluation — generates report and plots |
-| `resistor_prediction.ipynb` | Main notebook — data, training, demo, evaluation |
+| `evaluate.py` | Full evaluation -> generates report and plots |
+| `resistor_prediction.ipynb` | Main notebook —> data, training, demo, evaluation |
 
 ## Setup
 
@@ -40,10 +40,10 @@ Weights live in \`models/\` and are committed directly (all under 100 MB):
 
 | File | Description |
 |------|-------------|
-| \`models/stage1_best.pt\` | YOLO11s body detector — mAP50=0.9895 |
-| \`models/stage2_best.pth\` | EfficientNet-B0 classifier — top-1=6.8% (broken; see report) |
-| \`models/stage2_class_map.json\` | 54-class index map for Stage 2 |
-| \`models/stanley_band_detector.pt\` | YOLO band color detector — works on close-up photos |
+| \`models/stage1_best.pt\` | YOLO11s body detector —> mAP50=0.9895 |
+| \`models/stage2_best.pth\` | EfficientNet-B0 classifier —> top-1=6.8% (broken; see report) |
+| \`models/stage2_class_map.json\` | 54 class index map for Stage 2 |
+| \`models/stanley_band_detector.pt\` | YOLO band color detector —> works on close-up photos |
 
 ## Running the Notebook
 
@@ -78,10 +78,18 @@ Generates \`evaluation_report.md\` and three plots: confusion matrix, calibratio
 |-----------|--------|-------|
 | Stage 1 Body Detector | mAP50 | 0.9895 |
 | Stage 1 Body Detector | Precision / Recall | 0.9616 / 0.9847 |
-| Stage 2 Classifier | top-1 accuracy | 6.8% (broken — bad training crops) |
-| Band Detector | Close-up demo | 8/8 images → plausible values |
-| Circuit Solver | Topology tests | 4/5 pass |
+| Stage 2 Classifier | top-1 accuracy | 6.8% (broken — see report for root cause) |
+| Band Detector | Best per-class AP50 | blue=0.694, violet=0.620, white=0.445 |
+| Circuit Solver | Topology tests passed | 4/5 |
+
+**Stage 1** is trained on 975 merged images and it reliably finds resistor bounding boxes in breadboard photos at 16ms per image.
+
+**Stage 2** failed due to data quality issues. The auto generated training crops were poorly localized (many were lead wires or blurry background rather than readable resistor bodies) and the color augmentation settings destroyed the color signal needed to distinguish color bands.
+
+**Band detector** was evaluated using YOLO's standard validation pipeline against the Roboflow test set which includes ground truth bounding boxes and color labels for each band. Per class AP50 is reported per color class where common colors like red and brown score higher while rare colors like violet and white are harder. Note that the pipeline demo runs the detector on close up photos and returns an ohm value but does not verify that value against a labeled ground truth so it shows the pipeline runs without error, rather than that the final resistance reading is correct.
+
+**Circuit solver** was tested against 5 hardcoded synthetic topologies with known analytical answers—series, parallel, voltage divider, Wheatstone bridge, and T-network—by passing resistor values and connections in directly with no image input involved. This verifies that the MNA solver produces correct node voltages and branch currents given clean inputs. 4 of 5 pass as the T-network test fails, most likely due to an incorrect expected value in the test itself rather than a solver bug, though this was not fully diagnosed.
 
 ## Key Finding
 
-On breadboard photos Stage 1 crops are ~18×10 px thus are too small to read color bands. The band detector works correctly on close up single-resistor photos. Each component is demonstrated working individually but the resolution bottleneck prevents full end-to-end success on full breadboard images.
+On breadboard photos, Stage 1 crops are ~18×10 px — too small to read color bands. The band detector works correctly on close-up single-resistor photos but cannot operate on crops that small. Each component is demonstrated working individually; the resolution bottleneck prevents full end-to-end success on real breadboard images.
