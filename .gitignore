@@ -234,3 +234,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Generated output images and reports
+*.jpg
+*.png
+evaluation_report.md
+diagnose_stage2.py
+
+
+# Generated output images and reports
+*.jpg
+*.png
+evaluation_report.md
+diagnose_stage2.py
+
+# DataHub secret file
+env.txt

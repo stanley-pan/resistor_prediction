@@ -1,160 +1,78 @@
-# Resistor Prediction — ECE 228 Final Project
+# ECE 228 Final Project — Resistor Detection & Circuit Solver
 
-**Team 28:** Stanley Pan, Lucas Wang, Ryan Luo — UCSD ECE 228
+**Group 28**: Ryan Luo, Stanley [last name]
 
----
+This project builds a computer-vision pipeline that detects resistors in photos, reads their resistance values from color bands, and solves the resulting circuit using Modified Nodal Analysis (MNA/KVL/KCL). We train a two-stage detector (YOLO11s body detector + EfficientNet-B0 classifier), a separate YOLO-based color-band detector, and a MNA circuit solver, and evaluate each component independently.
 
-## Project Overview
+## Layout
 
-A deep learning pipeline that takes an image of a through-hole resistor and outputs its
-resistance value. The system uses YOLOv11 to detect and classify color bands, then decodes
-the IEC color code to compute the final resistance.
-
-The extended goal is a full circuit analysis agent: given a breadboard photo, detect all
-resistors, read their values, extract the circuit topology from the breadboard grid geometry,
-and solve the resulting KVL/KCL equations automatically.
-
----
-
-## Pipeline
-
-```
-Single resistor image
-  → [YOLO Band Detector]     detect & classify color bands
-  → [IEC Decoder]            color sequence → resistance (Ω)
-
-Extended pipeline (Phase 3 future work + Phase 4):
-Breadboard photo
-  → [Component Detector]     locate resistors on board     (Phase 3 — future work)
-  → [Band Detector]          read each resistor's value    (Phase 1/2 model)
-  → [Topology Extractor]     breadboard grid → netlist     (Phase 4)
-  → [KVL/KCL Solver]         node voltages & currents      (Phase 4)
-```
-
----
-
-## Repo Structure
-
-```
-├── resistor_prediction.ipynb   # Main notebook — all phases
-│     ├── Phase 1: Train YOLO on Roboflow color-band data
-│     ├── Phase 2: Pseudo-label Kaggle data and retrain
-│     ├── Phase 3: Breadboard component detector (future work, scaffolded)
-│     └── Phase 4: Circuit solver + topology extractor + end-to-end demo
-│
-├── resistor_parser.py          # IEC decoder: folder name / color list → Ω
-├── pseudo_label.py             # Pseudo-labeling pipeline for Kaggle dataset
-├── circuit_solver.py           # KVL/KCL solver via Modified Nodal Analysis
-├── topology_extractor.py       # Breadboard grid geometry → netlist
-├── .env                        # API keys — DO NOT COMMIT
-├── .gitignore
-└── README.md
-```
-
----
-
-## Results
-
-| Phase | val mAP50 | Notes |
-|---|---|---|
-| Phase 1 (Roboflow only) | **0.608** | yolo11m, 300 epochs, 11-class color bands |
-| Phase 2 (+ pseudo-labeled Kaggle) | **0.754** | +0.146 improvement over Phase 1 |
-
-## Implementation Status
-
-| Component | Status | Notes |
-|---|---|---|
-| Phase 1: YOLO band detection (Roboflow) | ✅ Done | yolo11m, 300 epochs, mAP50 = 0.608 |
-| Phase 2: Pseudo-labeling + retrain | ✅ Done | Kaggle dataset, mAP50 = 0.754 (+0.146) |
-| Phase 1/2 evaluation (mAP, per-class AP50 chart) | ✅ Done | |
-| `color_sequence_to_ohms()` in parser | ✅ Done | inverse IEC decode |
-| `circuit_solver.py` (MNA) | ✅ Done | series/parallel/divider tests pass |
-| `topology_extractor.py` (breadboard grid) | ✅ Done | `build_series_netlist()` added |
-| Phase 4: `analyze_circuit()` end-to-end | ✅ Done | series mode with auto netlist generation |
-| Phase 3: Breadboard component detector training | 🔲 Future work | scaffolded in notebook |
-| Full topology eval on real breadboard images | 🔲 Future work | requires labeled dataset |
-
----
+| Path | Purpose |
+|------|---------|
+| `src/data_prep/` | Dataset download, merge, and label normalization scripts |
+| `src/models/` | Stage 1 and Stage 2 model definitions and training scripts |
+| `src/pipeline/` | Full end-to-end pipeline and visualization |
+| `src/ablation/` | Ablation study runner |
+| `models/` | Saved model weights (see Models section) |
+| `ablation/` | Ablation results and tables |
+| `combined_predict.py` | Confidence-gated ensemble: EfficientNet + band detector fallback |
+| `circuit_solver.py` | MNA circuit solver (KVL/KCL) |
+| `topology_extractor.py` | Extracts circuit topology from detected resistors |
+| `evaluate.py` | Full evaluation — generates report and plots |
+| `resistor_prediction.ipynb` | Main notebook — data, training, demo, evaluation |
 
 ## Setup
 
-### On DataHub (recommended for training)
+\`\`\`bash
+pip install -q "numpy<2" roboflow ultralytics kagglehub python-dotenv
+\`\`\`
 
-Upload these files directly via the DataHub file browser — no git clone needed:
-- `resistor_prediction.ipynb`
-- `resistor_parser.py`
-- `pseudo_label.py`
-- `circuit_solver.py`
-- `topology_extractor.py`
-- `.env`
+Set your Roboflow API key in a file called \`env.txt\`:
 
-Then in a DataHub terminal:
-```bash
-pip install ultralytics roboflow kagglehub python-dotenv matplotlib
-```
+\`\`\`
+ROBOFLOW_API_KEY=your_key_here
+\`\`\`
 
-Open `resistor_prediction.ipynb` and run phases in order.
+\`env.txt\` is gitignored and never committed.
 
-### Local (Cursor / development only)
+## Models
 
-```bash
-pip install ultralytics roboflow kagglehub python-dotenv matplotlib opencv-python
-```
+Weights live in \`models/\` and are committed directly (all under 100 MB):
 
-### `.env` file (never commit this)
+| File | Description |
+|------|-------------|
+| \`models/stage1_best.pt\` | YOLO11s body detector — mAP50=0.9895 |
+| \`models/stage2_best.pth\` | EfficientNet-B0 classifier — top-1=6.8% (broken; see report) |
+| \`models/stage2_class_map.json\` | 54-class index map for Stage 2 |
+| \`models/stanley_band_detector.pt\` | YOLO band color detector — works on close-up photos |
 
-```
-ROBOFLOW_API_KEY=your_roboflow_key_here
-KAGGLE_API_TOKEN=your_kaggle_token_here
-```
+## Running the Notebook
 
----
+\`\`\`bash
+jupyter notebook resistor_prediction.ipynb
+\`\`\`
 
-## Datasets
+**Skip cells 2–8** — data download and merge (already on disk on DataHub).
+**Skip cells 11–15** — Stage 1 and Stage 2 training (models already saved).
+Start from **Full Pipeline Demo** to run inference and see results.
 
-| Dataset | Source | Phase |
-|---|---|---|
-| Resistor Color Band Detection (RIT Dubai) | Roboflow | Phase 1 |
-| Resistor Dataset (eralpozcan) | Kaggle | Phase 2 |
-| Breadboard Component Detection | Roboflow Universe (TBD) | Phase 3 — future |
+## Running Evaluation
 
-Datasets are downloaded automatically inside the notebook. Do not commit them.
+\`\`\`bash
+python evaluate.py
+\`\`\`
 
----
+Generates \`evaluation_report.md\` and three plots: confusion matrix, calibration curve, uncertainty analysis.
 
-## Phase 4: Circuit Solver Evaluation ✅ Complete
+## Key Results
 
-The MNA solver is validated against hand-calculated results for three canonical circuits:
+| Component | Metric | Value |
+|-----------|--------|-------|
+| Stage 1 Body Detector | mAP50 | 0.9895 |
+| Stage 1 Body Detector | Precision / Recall | 0.9616 / 0.9847 |
+| Stage 2 Classifier | top-1 accuracy | 6.8% (broken — bad training crops) |
+| Band Detector | Close-up demo | 8/8 images → plausible values |
+| Circuit Solver | Topology tests | 4/5 pass |
 
-| Circuit | Expected mid-node (V) | Status |
-|---|---|---|
-| Voltage divider (1kΩ / 2kΩ, 5V) | 3.333 | ✓ passes |
-| Series equal resistors (5V) | 2.500 | ✓ passes |
-| Parallel resistors (5V) | 5.000 at both ends | ✓ passes |
+## Key Finding
 
-Topology extraction is validated with synthetic bounding boxes representing a known
-series circuit. Full evaluation on real breadboard images is marked as future work.
-
-`analyze_circuit()` now supports `series_mode=True` (default): resistors are sorted
-left-to-right by their detected bounding box x-center and automatically wired in series
-via `build_series_netlist()`.  The function also prints total series resistance, total
-current, and individual voltage drops across each resistor.
-
----
-
-## Known Limitations
-
-- Band detector only handles 4-band through-hole resistors
-- Topology extractor assumes straight-on, undistorted breadboard photos
-- Phase 3 (breadboard component detector) not yet trained — `analyze_circuit()` works
-  end-to-end only once that model is available
-- Very bright or dark lighting degrades band detection accuracy
-
----
-
-## References
-
-- Chen and Wang (2016) — traditional CV pipeline for resistor reading
-- Demir et al. (2018) — mobile device color recognition
-- Ultralytics YOLOv11 — https://docs.ultralytics.com
-- Roboflow Universe — https://universe.roboflow.com
+On breadboard photos, Stage 1 crops are ~18×10 px — too small to read color bands. The band detector works correctly on close-up single-resistor photos. Each component is demonstrated working individually; the resolution bottleneck prevents full end-to-end success on real breadboard images.

@@ -1,14 +1,11 @@
 """
 full end-to-end pipeline: image → resistor detection → value classification → circuit solve
-
 extends analyze_circuit() from resistor_prediction.ipynb; backward-compatible —
 all new params have defaults so existing notebook calls continue to work
 """
-
 import json
 import sys
 from pathlib import Path
-
 import cv2
 import numpy as np
 
@@ -20,87 +17,30 @@ from preprocess import normalize_lighting, crop_resistor_body, preprocess_for_de
 from resistor_parser import color_sequence_to_ohms_best, is_e_series_value
 from topology_extractor import extract_topology
 from circuit_solver import solve_circuit
+from combined_predict import load_models, predict_resistance   # ← NEW
 
 
-def load_stage2_model(
-    weights_path: str,
-    class_map_path: str,
-    device: str = 'cuda',
+def _get_combined_models(
+    stage2_weights: str,
+    stage2_class_map: str,
+    band_pt: str | None = None,
+    device: str = "auto",
 ):
     """
-    load ResistorClassifier + class map; return (model, class_map, class_map_inv)
-
-    param:
-        input:
-            weights_path: path to stage2_best.pth
-            class_map_path: path to stage2_class_map.json
-            device: 'cuda' or 'cpu'
-        output:
-            tuple: (model, class_map {str→int}, class_map_inv {int→float})
+    Thin wrapper so we only call load_models() once and cache the result
+    on the function object itself (simple module-level singleton).
     """
-    import torch
-    from src.models.stage2_model import ResistorClassifier
-
-    w_path = Path(weights_path)
-    c_path = Path(class_map_path)
-    if not w_path.exists():
-        raise FileNotFoundError(
-            f"stage2 weights not found at {w_path}\n"
-            "run: python src/models/stage2_train.py"
+    cache_key = (stage2_weights, stage2_class_map, band_pt)
+    if not hasattr(_get_combined_models, "_cache"):
+        _get_combined_models._cache = {}
+    if cache_key not in _get_combined_models._cache:
+        _get_combined_models._cache[cache_key] = load_models(
+            stage2_pth=stage2_weights,
+            class_map=stage2_class_map,
+            band_pt=band_pt or str(_ROOT / "models" / "stanley_band_detector.pt"),
+            device=device,
         )
-    if not c_path.exists():
-        raise FileNotFoundError(
-            f"class map not found at {c_path}\n"
-            "run: python src/data_prep/merge_stage2_data.py"
-        )
-
-    with open(c_path) as f:
-        class_map: dict[str, int] = json.load(f)
-
-    class_map_inv: dict[int, float] = {v: float(k) for k, v in class_map.items()}
-    num_classes = len(class_map)
-
-    model = ResistorClassifier(num_classes=num_classes)
-    state = torch.load(str(w_path), map_location=device)
-    model.load_state_dict(state)
-    model.to(device)
-    model.eval()
-
-    return model, class_map, class_map_inv
-
-
-def _classify_crop_stage2(
-    crop: np.ndarray,
-    stage2_model,
-    class_map_inv: dict,
-    device: str,
-    T: int,
-) -> dict:
-    """
-    run stage2 classifier on a single bgr crop; return uncertainty dict
-
-    param:
-        input:
-            crop: bgr np.ndarray already normalized + resized
-            stage2_model: loaded ResistorClassifier
-            class_map_inv: {class_idx: ohms_float}
-            device: torch device string
-            T: mc dropout passes
-        output:
-            dict: ohms, confidence, ohms_std, uncertain, top3
-    """
-    import torch
-    from torchvision import transforms
-
-    tf = transforms.Compose([
-        transforms.ToPILImage(),
-        transforms.Resize(256),
-        transforms.CenterCrop(224),
-        transforms.ToTensor(),
-        transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-    ])
-    x = tf(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)).unsqueeze(0).to(device)
-    return stage2_model.predict_with_uncertainty(x, class_map_inv, T=T)
+    return _get_combined_models._cache[cache_key]
 
 
 def _run_band_detector(
@@ -111,23 +51,25 @@ def _run_band_detector(
 ) -> tuple[list[str], float | None]:
     """
     run yolo band detector on crop; return (colors, ohms)
-
     orientation ambiguity resolved via color_sequence_to_ohms_best if requested
     """
     results = band_model(crop, conf=conf, verbose=False)[0]
     if results.boxes is None or len(results.boxes) == 0:
         return [], None
+
     detections = sorted(
         [(float((b.xyxy[0][0] + b.xyxy[0][2]) / 2), band_model.names[int(b.cls[0])])
          for b in results.boxes],
         key=lambda t: t[0],
     )
     colors = [label for _, label in detections]
+
     if try_both_orientations:
         ohms, _ = color_sequence_to_ohms_best(colors)
     else:
         from resistor_parser import color_sequence_to_ohms
         ohms = color_sequence_to_ohms(colors)
+
     return colors, ohms
 
 
@@ -152,7 +94,6 @@ def _compute_kvl_residuals(
 ) -> list[float]:
     """
     for a series chain: sum of branch voltage drops vs supply
-
     returns list of residual magnitudes (one per detected loop)
     """
     if not netlist:
@@ -175,27 +116,33 @@ def analyze_circuit(
     stage2_weights: str | None = None,
     stage2_class_map: str | None = None,
     mc_dropout_passes: int = 20,
+    # ── NEW params (all optional, have defaults) ──────────────────────────────
+    stanley_band_pt: str | None = None,        # path to stanley_band_detector.pt
+    combined_confidence_threshold: float = 0.85,  # EfficientNet confidence gate
 ) -> dict:
     """
     full pipeline: image → resistors → decoded values → circuit solution
 
-    two-stage mode (if stage2_weights provided):
-      stage1 yolo detects resistor bodies → stage2 efficientnet classifies values
-    legacy mode (fallback):
-      single yolo band detector (phase 1/2 behavior, backward-compatible)
+    Two-stage mode (if stage2_weights provided):
+      stage1 YOLO detects resistor bodies
+      → combined_predict: EfficientNet first, Stanley band detector as fallback
+    Legacy mode (fallback):
+      single YOLO band detector (phase 1/2 behavior, backward-compatible)
 
     param:
         input:
             image_path: path to input image
-            band_model_path: yolo body detector (stage1) or band detector (legacy)
+            band_model_path: YOLO body detector (stage1) or band detector (legacy)
             board_model_path: legacy param, kept for compatibility
             voltage: supply voltage for circuit solve
             num_cols: breadboard columns for topology extractor
-            conf: yolo detection confidence
+            conf: YOLO detection confidence
             try_both_orientations: try ltr+rtl in legacy mode
             stage2_weights: path to stage2_best.pth (enables two-stage mode)
             stage2_class_map: path to stage2_class_map.json
-            mc_dropout_passes: T for uncertainty estimation
+            mc_dropout_passes: kept for API compatibility (unused in combined mode)
+            stanley_band_pt: path to stanley_band_detector.pt (optional fallback)
+            combined_confidence_threshold: EfficientNet softmax gate (default 0.85)
         output:
             dict: resistors, netlist, node_voltages, branch_currents,
                   kvl_residuals, power_dissipation, warnings
@@ -203,8 +150,8 @@ def analyze_circuit(
     from ultralytics import YOLO as _YOLO
 
     warnings: list[str] = []
-
     band_model = _YOLO(band_model_path)
+
     img = cv2.imread(image_path)
     if img is None:
         return {
@@ -212,9 +159,10 @@ def analyze_circuit(
             'branch_currents': [], 'kvl_residuals': [], 'power_dissipation': {},
             'warnings': [f"cannot read image: {image_path}"],
         }
+
     h, w = img.shape[:2]
 
-    # locate resistor bboxes
+    # locate resistor bboxes via board model or whole image
     if board_model_path is not None:
         board_model = _YOLO(board_model_path)
         board_res = board_model(img, conf=conf, verbose=False)[0]
@@ -222,20 +170,18 @@ def analyze_circuit(
     else:
         bboxes = [[0, 0, w, h]]
 
-    # optional stage2 loader
-    stage2_model = None
-    class_map_inv = {}
-    device = 'cuda'
+    # ── Load combined model (EfficientNet + Stanley band detector) ─────────
+    combined_models = None
     if stage2_weights is not None and stage2_class_map is not None:
         try:
-            import torch
-            device = 'cuda' if torch.cuda.is_available() else 'cpu'
-            stage2_model, _, class_map_inv = load_stage2_model(
-                stage2_weights, stage2_class_map, device
+            combined_models = _get_combined_models(
+                stage2_weights=stage2_weights,
+                stage2_class_map=stage2_class_map,
+                band_pt=stanley_band_pt,
             )
         except Exception as e:
-            warnings.append(f"stage2 model load failed: {e}; falling back to legacy mode")
-            stage2_model = None
+            warnings.append(f"combined model load failed: {e}; falling back to legacy mode")
+            combined_models = None
 
     resistor_info: list[dict] = []
 
@@ -244,39 +190,53 @@ def analyze_circuit(
         crop = img[y1:y2, x1:x2]
         crop_norm = normalize_lighting(crop)
 
-        if stage2_model is not None:
-            pred = _classify_crop_stage2(crop_norm, stage2_model, class_map_inv, device, mc_dropout_passes)
-            ohms = pred['ohms']
-            colors = None
-            if pred['uncertain']:
+        if combined_models is not None:
+            # ── Two-stage combined mode ──────────────────────────────────
+            ohms, method, confidence = predict_resistance(
+                crop_norm,
+                combined_models,
+                threshold=combined_confidence_threshold,
+            )
+
+            if ohms is None:
+                warnings.append(f"R{i}: both EfficientNet and band detector failed — skipping")
+                continue
+
+            if method == "efficientnet_low_conf":
                 warnings.append(
-                    f"R{i} prediction uncertain (±{pred['ohms_std']:.0f}Ω) — verify manually"
+                    f"R{i}: low-confidence prediction ({confidence:.2f}) — verify manually"
                 )
+
             resistor_info.append({
-                'bbox': [x1, y1, x2, y2],
-                'colors': colors,
-                'ohms': ohms,
-                'ohms_uncertainty': pred['ohms_std'],
-                'uncertain': pred['uncertain'],
-                'confidence': pred['confidence'],
-                'top3': pred['top3'],
-                'node_a': '',
-                'node_b': '',
+                'bbox':             [x1, y1, x2, y2],
+                'colors':           None,           # not applicable in combined mode
+                'ohms':             ohms,
+                'ohms_uncertainty': 0.0,
+                'uncertain':        method == "efficientnet_low_conf",
+                'confidence':       confidence if confidence is not None else 1.0,
+                'method':           method,         # 'efficientnet' | 'band_detector' | 'efficientnet_low_conf'
+                'top3':             [(ohms, confidence if confidence else 1.0)],
+                'node_a':           '',
+                'node_b':           '',
             })
+
         else:
+            # ── Legacy mode: band detector only ─────────────────────────
             colors, ohms = _run_band_detector(band_model, crop_norm, conf, try_both_orientations)
             if ohms is None:
                 continue
+
             resistor_info.append({
-                'bbox': [x1, y1, x2, y2],
-                'colors': colors,
-                'ohms': ohms,
+                'bbox':             [x1, y1, x2, y2],
+                'colors':           colors,
+                'ohms':             ohms,
                 'ohms_uncertainty': 0.0,
-                'uncertain': False,
-                'confidence': 1.0,
-                'top3': [(ohms, 1.0)],
-                'node_a': '',
-                'node_b': '',
+                'uncertain':        False,
+                'confidence':       1.0,
+                'method':           'band_detector_legacy',
+                'top3':             [(ohms, 1.0)],
+                'node_a':           '',
+                'node_b':           '',
             })
 
     if not resistor_info:
@@ -310,38 +270,48 @@ def analyze_circuit(
     kvl_residuals: list[float] = []
 
     if netlist:
-        node_voltages, _ = solve_circuit(
-            resistors=netlist,
-            voltage_sources=[('VCC', 'GND', voltage)],
-        )
-        branch_currents = _compute_branch_currents(netlist, node_voltages)
-        for j, (na, nb, current) in enumerate(branch_currents):
-            ohms = netlist[j][2]
-            power_dissipation[f"R{j}"] = current ** 2 * ohms
+        try:
+            node_voltages, _ = solve_circuit(
+                resistors=netlist,
+                voltage_sources=[('VCC', 'GND', voltage)],
+            )
+            branch_currents = _compute_branch_currents(netlist, node_voltages)
+            for j, (na, nb, current) in enumerate(branch_currents):
+                ohms = netlist[j][2]
+                power_dissipation[f"R{j}"] = current ** 2 * ohms
+            kvl_residuals = _compute_kvl_residuals(netlist, node_voltages, voltage)
+            for res in kvl_residuals:
+                if res > 0.1:
+                    warnings.append(f"KVL residual {res:.3f}V — topology may be wrong")
+        except np.linalg.LinAlgError:
+            warnings.append(
+                "circuit solve skipped — singular matrix "
+                "(disconnected topology; expected for single-resistor test crops)"
+            )
 
-        kvl_residuals = _compute_kvl_residuals(netlist, node_voltages, voltage)
-        for res in kvl_residuals:
-            if res > 0.1:
-                warnings.append(f"KVL residual {res:.3f}V — topology may be wrong")
-
+    # ── Print summary ──────────────────────────────────────────────────────
     print("=== Circuit Analysis Result ===")
     for r in resistor_info:
-        unc = f" ±{r['ohms_uncertainty']:.0f}Ω" if r['ohms_uncertainty'] > 0 else ""
-        flag = " ⚠" if r['uncertain'] else ""
-        print(f"  Resistor: {r['colors'] or 'stage2'} → {r['ohms']:.1f}Ω{unc}{flag}")
+        unc_str = f" ±{r['ohms_uncertainty']:.0f}Ω" if r['ohms_uncertainty'] > 0 else ""
+        flag    = " ⚠" if r['uncertain'] else ""
+        method  = r.get('method', '?')
+        conf    = r['confidence']
+        conf_str = f"{conf:.2f}" if conf is not None else "n/a"
+        color_str = str(r['colors']) if r['colors'] else method
+        print(f"  Resistor: {color_str} → {r['ohms']:.1f}Ω{unc_str}  [conf={conf_str}]{flag}")
     print(f"  Netlist : {netlist}")
     print(f"  Voltages: {node_voltages}")
     if warnings:
         print(f"  Warnings: {warnings}")
 
     return {
-        'resistors': resistor_info,
-        'netlist': netlist,
-        'node_voltages': node_voltages,
-        'branch_currents': branch_currents,
-        'kvl_residuals': kvl_residuals,
+        'resistors':        resistor_info,
+        'netlist':          netlist,
+        'node_voltages':    node_voltages,
+        'branch_currents':  branch_currents,
+        'kvl_residuals':    kvl_residuals,
         'power_dissipation': power_dissipation,
-        'warnings': warnings,
+        'warnings':         warnings,
     }
 
 
@@ -354,11 +324,13 @@ def quick_test(image_path: str, conf: float = 0.25) -> object:
     img = cv2.imread(image_path)
     if img is None:
         raise FileNotFoundError(f"Cannot read image: {image_path}")
+
     preprocessed = preprocess_for_detection(image_path)
 
     model_paths = sorted(glob.glob(str(_ROOT / 'runs/detect/resistor_combined*/weights/best.pt')))
     if not model_paths:
         raise FileNotFoundError("No trained model found under runs/detect/")
+
     model = YOLO(model_paths[-1])
     print(f"Model: {model_paths[-1]}")
 
@@ -367,9 +339,8 @@ def quick_test(image_path: str, conf: float = 0.25) -> object:
 
     print(f"Original image:  {len(r1.boxes)} detections")
     print(f"Preprocessed:    {len(r2.boxes)} detections")
-
     for box in r2.boxes:
-        label = model.names[int(box.cls[0])]
+        label      = model.names[int(box.cls[0])]
         confidence = float(box.conf[0])
         print(f"  {label}: {confidence:.3f}")
 

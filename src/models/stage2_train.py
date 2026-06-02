@@ -29,12 +29,9 @@ if str(_ROOT) not in sys.path:
 
 from src.models.stage2_model import ResistorClassifier
 
-# ---------------------------------------------------------------------------
-# hyperparameters
-# ---------------------------------------------------------------------------
 IMG_SIZE = 224
 BATCH_SIZE = 32
-EPOCHS = 80
+EPOCHS = 3
 PATIENCE = 15
 LR_HEAD = 1e-3
 LR_BACKBONE = 1e-4
@@ -47,12 +44,11 @@ MODELS_DIR = _ROOT / 'models'
 MODELS_DIR.mkdir(exist_ok=True)
 
 TRAIN_TRANSFORMS = transforms.Compose([
-    transforms.RandomResizedCrop(IMG_SIZE, scale=(0.65, 1.0)),
+    transforms.RandomResizedCrop(IMG_SIZE, scale=(0.75, 1.0)),
     transforms.RandomHorizontalFlip(),
     transforms.RandomVerticalFlip(),
-    transforms.RandomRotation(180),
-    transforms.ColorJitter(brightness=0.5, contrast=0.4, saturation=0.5, hue=0.12),
-    transforms.RandomAffine(degrees=0, shear=10),
+    transforms.RandomRotation(15),
+    transforms.ColorJitter(brightness=0.15, contrast=0.15),
     transforms.ToTensor(),
     transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
 ])
@@ -201,11 +197,10 @@ def train() -> None:
     print(f"  best val top-1 = {best_top1:.3f}")
     print(f"{'='*70}\n")
 
-    # save class map copy to models/
-    class_map_src = _ROOT / 'data' / 'stage2' / 'class_map.json'
-    if class_map_src.exists():
-        shutil.copy(class_map_src, MODELS_DIR / 'stage2_class_map.json')
-        print(f"class map saved → {MODELS_DIR / 'stage2_class_map.json'}")
+    class_map = {name: idx for name, idx in train_ds.class_to_idx.items()}
+    with open(MODELS_DIR / 'stage2_class_map.json', 'w') as f:
+        json.dump(class_map, f, indent=2)
+    print(f"class map (from ImageFolder order) saved → {MODELS_DIR / 'stage2_class_map.json'}")
 
     # --- training curves ---
     fig, axes = plt.subplots(1, 2, figsize=(12, 4))

@@ -90,7 +90,10 @@ def eval_stage2() -> dict:
     with open(class_map_path) as f:
         class_map: dict[str, int] = json.load(f)
     class_map_inv = {v: float(k) for k, v in class_map.items()}
-    num_classes = len(class_map)
+    _ckpt = torch.load(str(weights), map_location='cpu')
+    _state = _ckpt.get('model_state_dict', _ckpt)
+    num_classes = _state['fc2.weight'].shape[0]
+    print(f'[evaluate] num_classes from checkpoint: {num_classes}')
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     model = ResistorClassifier(num_classes=num_classes)

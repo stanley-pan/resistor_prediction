@@ -267,7 +267,7 @@ def merge_stage2_data() -> None:
 
     # --- value-labeled datasets (class names = resistance strings) ---
     value_datasets = [
-        (raw_dir / 'resistor-color-coding', 'colorcoding'),
+        (_ROOT / 'Resistor-Color-Coding-5', 'colorcoding'),
     ]
 
     # --- band-labeled datasets already present in repo ---
