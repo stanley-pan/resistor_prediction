@@ -53,16 +53,16 @@ Open `resistor_prediction.ipynb` in Jupyter:
 jupyter notebook resistor_prediction.ipynb
 ```
 
-The notebook is divided into sections. Most of the early cells download datasets and train models — **you do not need to rerun these** since the trained weights are already saved in `models/`. Rerunning may take several hours and requires a Roboflow API key and a CUDA-capable GPU.
+The notebook is divided into sections. Most of the early cells download datasets and train models. These don't need to be run again since the trained weights are already saved in `models/`. Rerunning may take several hours and requires a Roboflow API key and a CUDA-capable GPU.
 
-**What to skip:**
-- Cells under **"Downloading data sets"** — downloads ~1GB of data from Roboflow and Kaggle. Skip unless you want to rebuild the datasets from scratch.
-- Cells under **"Stage 1 — Body Detection"** (training cell only) — retrains YOLO11s.
-- Cells under **"Stage 2 — Value Classification"** (training cell only) — retrains EfficientNet-B0.
+**Cells to Skip:**
+- Cells under **"Downloading data sets"**: downloads ~1GB of data from Roboflow and Kaggle. Skip unless you want to rebuild the datasets from scratch.
+- Cells under **"Stage 1 — Body Detection"** (training cell only): trains YOLO11s.
+- Cells under **"Stage 2 — Value Classification"** (training cell only): trains EfficientNet-B0.
 
 **What to run:**
-- **"Full Pipeline Demo"** — loads the saved models and runs the band detector on close up resistor photos.
-- **"Evaluation"** — runs `evaluate.py` and displays the confusion matrix, calibration curve, and uncertainty plots.
+- **"Full Pipeline Demo"**: loads the saved models and runs the band detector on close up resistor photos.
+- **"Evaluation"**: runs `evaluate.py` and displays the confusion matrix, calibration curve, and uncertainty plots.
 
 ## Running Evaluation
 
@@ -84,4 +84,4 @@ Generates \`evaluation_report.md\` and three plots: confusion matrix, calibratio
 
 ## Key Finding
 
-On breadboard photos, Stage 1 crops are ~18×10 px — too small to read color bands. The band detector works correctly on close-up single-resistor photos. Each component is demonstrated working individually; the resolution bottleneck prevents full end-to-end success on real breadboard images.
+On breadboard photos Stage 1 crops are ~18×10 px thus are too small to read color bands. The band detector works correctly on close up single-resistor photos. Each component is demonstrated working individually but the resolution bottleneck prevents full end-to-end success on full breadboard images.
