@@ -18,7 +18,8 @@ This project builds a computer-vision pipeline that detects resistors in photos,
 | `circuit_solver.py` | MNA circuit solver (KVL/KCL) |
 | `topology_extractor.py` | Extracts circuit topology from detected resistors |
 | `evaluate.py` | Full evaluation -> generates report and plots |
-| `resistor_prediction.ipynb` | Main notebook —> data, training, demo, evaluation |
+| `resistor_prediction.ipynb` | notebok with —> data, training, demo, evaluation |
+| `band_detector.ipynb`  band detector notebook —> 9-dataset download, label normalization, YOLO band color detector training |
 
 ## Setup
 
