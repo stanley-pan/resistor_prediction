@@ -1,0 +1,113 @@
+\documentclass{article}
+\usepackage{graphicx}
+
+
+% if you need to pass options to natbib, use, e.g.:
+%     \PassOptionsToPackage{numbers, compress}{natbib}
+% before loading neurips_2022
+
+
+% ready for submission
+\usepackage[final]{neurips_2026}
+
+
+% to compile a preprint version, e.g., for submission to arXiv, add add the
+% [preprint] option:
+%     \usepackage[preprint]{neurips_2022}
+
+
+% to compile a camera-ready version, add the [final] option, e.g.:
+%     \usepackage[final]{neurips_2022}
+
+
+% to avoid loading the natbib package, add option nonatbib:
+%    \usepackage[nonatbib]{neurips_2022}
+
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\newcommand{\new}[1]{{\color{red} #1}}
+
+\title{Calculating Resistor Values with Visual-based Learning}
+
+
+% The \author macro works with any number of authors. There are two commands
+% used to separate the names and addresses of multiple authors: \And and \AND.
+%
+% Using \And between authors leaves it to LaTeX to determine where to break the
+% lines. Using \AND forces a line break at that point. So, if LaTeX puts 3 of 4
+% authors names on the first line, and the last on the second line, try using
+% \AND instead of \And before the third author name.
+
+
+\author{%
+  Stanley Pan (A16866900), 
+  Lucas Wang (A16984315), 
+  Ryan Luo (A17441428) (Team 28) \\
+  \texttt{\{s5pan, llw001, ryluo\}@ucsd.edu}
+  % \And
+  % Coauthor \\
+  % Affiliation \\
+  % Address \\
+  % \texttt{email} \\
+  % \AND
+  % Coauthor \\
+  % Affiliation \\
+  % Address \\
+  % \texttt{email} \\
+  % \And
+  % Coauthor \\
+  % Affiliation \\
+  % Address \\
+  % \texttt{email} \\
+  % \And
+  % Coauthor \\
+  % Affiliation \\
+  % Address \\
+  % \texttt{email} \\
+}
+
+
+\begin{document}
+
+
+\maketitle
+
+
+% \begin{abstract}
+% \end{abstract}
+% \noindent Please submit your proposal as a single PDF file using this template. Use the template as follows:
+% \begin{itemize}
+%     \item Make a copy of this template (do NOT edit) as a new Overleaf project.
+%     \item Change title to \textbf{ECE228 Project Proposal: Your Title}.
+%     \item Change author name and email to your  team members' names and emails.
+%     \item Follow the format instructions in Section \ref{sec:1} to write your proposal.
+%     \item Delete the instructions in your final submitted report.
+% \end{itemize}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.5\linewidth]{resistor.jpg}
+    % \caption{Image of Resistors}
+    \label{fig:stock image resistors}
+\end{figure}
+
+\section{Project Proposal}\label{sec:1}
+
+% Your proposal should include the following components:
+\begin{itemize}
+\item \textbf{Problem Background \& Motivation}: Many students in the ECE department are unable to read the resistance values using the color bands of through-hole resistors. These resistors are used in large numbers in the undergraduate ECE labs such as ECE 35, 65, and 100, and are often thrown into bins for disposal after only a single use. A model that is both effective and simple to use shall be developed, such that an image of any resistor will output its resistance value. This may be used to re-sort and recycle these resistors, which can decrease the lab fee for students. Accurate resistor values are critical to ensure that a circuit behaves as expected, so this model may also be used to double check that the value is correct before it is used in the circuit. If the model is improved, it may be possible for undergraduate ECE TAs to quickly scan all resistors on breadboards for quick troubleshooting.
+\item \textbf{Related Work}: The earliest work tackles resistor reading using traditional CV pipelines, to segment the resistor body, extract color bands, then classify colors using hand-crafted features (Chen and Wang, 2016). However, issues rise from differing lighting issues and orientations, reducing model accuracy. A second thread focuses on making resistor reading practical and portable. Demir et al. (2018) uses mobile device camera setups for color recognition, allowing for more portable and accessible setups for reading resistance values. However, the challenge comes from unconstrained backgrounds, variable lighting, and possible motion blur from handheld motion.
+\item \textbf{High-level Methodology}: Our team proposes a deep learning pipeline that takes an image of a through-hole resistor and outputs its resistance value. First, an object detection model (e.g., YOLOv8) localizes and segments the resistor body. Then, the segmented body will pass through a color classification for the sequences of colors. Last, the color sequence will be calculated from the standard IEC code. Our dataset will include multiple open source data sets of resistors of different values, with possibly added pictures of our own data.
+\end{itemize}
+
+
+
+\end{document}
