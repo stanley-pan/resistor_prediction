@@ -18,8 +18,8 @@ This project builds a computer-vision pipeline that detects resistors in photos,
 | `circuit_solver.py` | MNA circuit solver (KVL/KCL) |
 | `topology_extractor.py` | Extracts circuit topology from detected resistors |
 | `evaluate.py` | Full evaluation -> generates report and plots |
-| `resistor_prediction.ipynb` | notebok with —> data, training, demo, evaluation |
-| `band_detector.ipynb`  band detector notebook —> 9-dataset download, label normalization, YOLO band color detector training |
+| `resistor_prediction.ipynb` | notebook with —> data, training, demo, evaluation |
+| `band_detector.ipynb` | band detector notebook —> 9-dataset download, label normalization, YOLO band color detector training |
 
 ## Setup
 
@@ -41,10 +41,10 @@ Weights live in \`models/\` and are committed directly (all under 100 MB):
 
 | File | Description |
 |------|-------------|
-| \`models/stage1_best.pt\` | YOLO11s body detector —> mAP50=0.9895 |
-| \`models/stage2_best.pth\` | EfficientNet-B0 classifier —> top-1=6.8% (broken; see report) |
+| \`models/stage1_best.pt\` | YOLO11s body detector —> mAP50 = 0.9895 |
+| \`models/stage2_best.pth\` | EfficientNet-B0 classifier —> top-1 = 6.8% (broken; see report) |
 | \`models/stage2_class_map.json\` | 54 class index map for Stage 2 |
-| \`models/stanley_band_detector.pt\` | YOLO band color detector —> works on close-up photos |
+| \`models/stanley_band_detector.pt\` | YOLO band color detector —> works on close up photos |
 
 ## Running the Notebook
 
@@ -80,7 +80,7 @@ Generates \`evaluation_report.md\` and three plots: confusion matrix, calibratio
 | Stage 1 Body Detector | mAP50 | 0.9895 |
 | Stage 1 Body Detector | Precision / Recall | 0.9616 / 0.9847 |
 | Stage 2 Classifier | top-1 accuracy | 6.8% (broken — see report for root cause) |
-| Band Detector | Best per-class AP50 | blue=0.694, violet=0.620, white=0.445 |
+| Band Detector | Best per-class AP50 | blue = 0.694, violet = 0.620, white = 0.445 |
 | Circuit Solver | Topology tests passed | 4/5 |
 
 **Stage 1** is trained on 975 merged images and it reliably finds resistor bounding boxes in breadboard photos at 16ms per image.
