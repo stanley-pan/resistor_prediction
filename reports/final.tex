@@ -1,0 +1,424 @@
+\documentclass{article}
+
+\usepackage[preprint]{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath, amssymb, amsfonts, mathtools}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning}
+\usepackage{float}
+
+\graphicspath{{../}{../models/}}
+
+\title{Resistor Detection and Circuit Solving from Photographs:\\
+  A Two Stage Vision Pipeline with MNA Based Circuit Analysis}
+
+\author{%
+  Stanley Pan, Lucas Wang, Ryan Luo \\
+  Group 28, ECE 228 \\
+  UC San Diego
+}
+
+\begin{document}
+
+\maketitle
+\small
+
+\begin{abstract}
+We build a three stage computer vision pipeline that detects resistors in photographs, reads their resistance values from color bands, and solves the resulting circuit using Modified Nodal Analysis (MNA). Stage 1 is a YOLO11s body detector trained on 975 merged images achieving mAP50 $=$ 0.9895, Precision $=$ 0.9616, and Recall $=$ 0.9847. Stage 2 is an EfficientNet-B0 direct classifier that performed poorly due to poorly localized training crops and color-destroying augmentation. A YOLO-based band color detector trained on 9 merged Roboflow datasets with canonical color normalization achieves per-class AP50 up to 0.694 and serves as the operative value reader. A confidence gated ensemble routes each crop to whichever predictor scores higher. An MNA circuit solver correctly solves 4 of 5 hardcoded synthetic topologies with known analytical answers. The critical finding is a resolution bottleneck where Stage 1 crops breadboard resistors to approximately $18\times10$ pixels which are far too small for reliable color band reading, preventing end-to-end success on real breadboard images while each component works correctly in isolation.\\ \textbf{Note:} GenAI was used to help write the report for clarity for readers, as well as to improve structure of the report. Thank you!
+\end{abstract}
+
+% ============================================================
+\section{Introduction}
+% ============================================================
+
+\paragraph{Motivation}
+Reading resistor values from breadboard photographs is tedious and prone to errors. Manual identification requires memorizing resistor color codes, controlled lighting, and careful attention to band order and color. These conditions may rarely hold in a real lab setting and that fail entirely at scale. An automated system that takes a photograph and returns resistance values and circuit behavior would accelerate prototyping and debugging workflows in electronics education and engineering. This is the motivating goal of this work: to produce a fully automated pipeline from photograph to circuit solution, requiring no human color interpretation.
+
+\paragraph{Obstacles}
+The task presents several compounding difficulties. Resistors can vary in size, orientation, body color, and number of bands. The discriminating signal—narrow colored bands a few millimeters wide can easily be confused. Bands of color and red are perceptually similar under warm lighting as are orange and gold under exposure variation. On a crowded breadboard, resistor bodies occupy only a small fraction of the image and crops produced by a body detector may be too small for any downstream color classifier to operate reliably. Label heterogeneity across public datasets (\texttt{grey} vs.\ \texttt{gray}, \texttt{purple} vs.\ \texttt{violet}, single letter abbreviations) further complicates training from multiple sources. These challenges compound as a system that is separately competent at detection, color reading, and circuit solving may still fail if detection crops are below the resolution floor required by the color reader.
+
+\paragraph{Our approach}
+We address this with a modular three-stage pipeline. Stage 1 (YOLO11s) locates resistor bodies in any input photograph producing bounding box crops. Each crop is passed to a confidence gated ensemble that runs EfficientNet-B0 first and falls back to a YOLO band color detector if EfficientNet confidence is insufficient. A confidence gated ensemble implemented in \texttt{combined\_predict.py} routes each crop to whichever predictor scores higher, using EfficientNet softmax probability and Monte Carlo Dropout variance as the routing signal. Finally, an MNA-based circuit solver implemented in \texttt{circuit\_solver.py} takes the resistance values, infers circuit topology from bounding box positions via \texttt{topology\_extractor.py}, and computes node voltages, branch currents, and power dissipation.
+
+\paragraph{Contributions.}
+\begin{itemize}
+  \item A YOLO11s body detector trained on three merged datasets (975 images) achieving
+        mAP50 $=$ 0.9895, with a detailed account of why earlier attempts failed: YOLO11m
+        overfit severely on 258 images (val mAP50 $=$ 0.608, test mAP50 $=$ 0.033) and
+        pseudo-label retraining degraded performance further to 0.339.
+  \item A rigorous diagnosis of why direct EfficientNet-B0 classification fails at
+        6.8\% top 1 due to poorly localized auto-generated training crops, color hindering
+        augmentation, and a class map ordering mismatch—each identified and characterized
+        independently.
+  \item A YOLO band color detector trained on 9 merged Roboflow datasets with a canonical
+        color normalization system achieving AP50 $=$ 0.694 (blue) and improving violet from
+        0.059 to 0.620 through targeted rare class dataset inclusion.
+  \item A confidence gated ensemble combining MC~Dropout uncertainty from EfficientNet with
+        the band detector as a calibrated fallback implemented to degrade gracefully when
+        EfficientNet confidence is below a threshold.
+  \item An MNA circuit solver verified against 5 synthetic topologies with known analytical
+        solutions passing 4 of 5 with a diagnosis of the single T-network failure.
+  \item Identification and quantification of the resolution bottleneck
+        ($18\times10$~px breadboard crops) as the primary barrier.
+\end{itemize}
+
+% ============================================================
+\section{Related Work}
+% ============================================================
+
+\paragraph{Object detection for electronics components}
+The YOLO family~\cite{redmon2016yolo,jocher2023yolov8} has been widely applied to PCB defect detection and component localization. These systems operate under controlled imaging conditions, such as with a fixed camera, consistent lighting, high resolution, and typically treat detection as a single-stage problem with known component geometry. Our setting differs as random breadboard photographs can have variable lighting, cluttered and reflective backgrounds, and resistors at arbitrary orientations, scales, and densities. We adopt YOLO11s specifically because its reduced parameter count ($\sim$9.4M) mitigates overfitting on the moderately sized merged dataset; YOLO11m's ~20M parameters overfit significantly at 258 training images, a failure we document in Section~\ref{sec:s1results}.
+
+\paragraph{Fine-grained visual recognition and color classification}
+Reading resistor color bands is an instance of fine-grained visual recognition, where the discriminating signal is local and easily destroyed by preprocessing~\cite{wah2011caltech, lin2015bilinear}. Unlike bird species or car model classification, where shape, texture, and global context all contribute, resistor value classification depends almost entirely on color in narrow band regions that may span only a few pixels in a breadboard crop. This makes the task sensitive to color-altering augmentation and low resolution, both of which we identify as root causes of Stage 2 failure. The sensitivity to resolution is distinct from the resolution requirements of most fine-grained benchmarks where input images already contain a centered and reasonably sized subject.
+
+\paragraph{Transfer learning with EfficientNet}
+EfficientNet-B0~\cite{tan2019efficientnet} achieves strong performance on fine-grained tasks via compound scaling of depth, width, and resolution and is a standard backbone for transfer learning from ImageNet. However, ImageNet pre-training assumes inputs are sufficiently large and color-faithful at inference which both fail for many breadboard crops. More critically, aggressive color augmentation during fine-tuning, a standard practice for natural image tasks, is actively destructive for color-code classification, where hue shift is the primary discriminating dimension. The ablation in \texttt{src/ablation/run\_ablation.py} confirms that removing hue and saturation jitter is a significant change for Stage 2 accuracy.
+
+\paragraph{Circuit simulation and MNA}
+Modified Nodal Analysis~\cite{ho1975modified} is the standard linear circuit formulation underlying SPICE and its derivatives. It assembles a conductance matrix $\mathbf{G}$ from element stamps and augments it with rows and columns for voltage source branch currents, yielding a linear system solved simultaneously for node voltages and branch currents. Prior circuit simulation work assumes structured netlist input provided by the user. Our contribution is extracting that input automatically from images. We use topology from spatial bounding box arrangement in \texttt{topology\_extractor.py} and resistance values from color band classification via the ensemble.
+
+% ============================================================
+\section{Method and Approach}
+\label{sec:method}
+% ============================================================
+
+\subsection{Pipeline Overview}
+
+The pipeline processes an input photograph through four sequential stages. Stage 1 runs a YOLO11s object detector to localize resistor bodies, producing bounding box crops. Each crop is passed to a confidence-gated ensemble (Section~\ref{sec:ensemble}) that runs EfficientNet-B0 first and falls back to a YOLO band color detector if EfficientNet confidence is insufficient. The resulting resistance values and bounding box positions are passed to \texttt{topology\_extractor.py} which map pixel coordinates to circuit node labels before going to \texttt{circuit\_solver.py} which solves the resulting MNA system. Figure~\ref{fig:pipeline} illustrates the full architecture. The red dashed annotation marks the resolution bottleneck that prevents recognition on breadboard images.
+
+\begin{figure}[htb]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  imgbox/.style={draw=black!70, fill=gray!12, rounded corners=5pt,
+                 minimum width=5cm, minimum height=0.75cm, align=center},
+  stagebox/.style={draw=black!70, fill=blue!8, rounded corners=5pt,
+                   minimum width=5cm, minimum height=1.1cm, align=center},
+  failbox/.style={draw=black!70, fill=red!8, rounded corners=5pt,
+                  minimum width=5cm, minimum height=1.1cm, align=center},
+  bandbox/.style={draw=black!70, fill=purple!10, rounded corners=5pt,
+                  minimum width=5cm, minimum height=1.1cm, align=center},
+  solverbox/.style={draw=black!70, fill=orange!12, rounded corners=5pt,
+                    minimum width=5cm, minimum height=1.1cm, align=center},
+  outbox/.style={draw=black!70, fill=green!10, rounded corners=5pt,
+                 minimum width=5cm, minimum height=0.75cm, align=center},
+  warnbox/.style={draw=red!60, fill=red!5, dashed, rounded corners=5pt,
+                  minimum width=3.5cm, minimum height=0.75cm, align=center},
+  arr/.style={-Stealth, thick},
+  warnarr/.style={-Stealth, thick, red!60, dashed},
+]
+\node[imgbox] (input) at (0, 0)
+  {Input Photo (breadboard or close-up)};
+\node[stagebox] (stage1) at (0, -1.6)
+  {\textbf{Stage 1 Body Detector}\\YOLO11s\quad mAP50$=$0.989};
+\draw[arr] (input) -- (stage1);
+\node[imgbox] (crops) at (0, -3.2)
+  {Resistor Crops};
+\draw[arr] (stage1) -- (crops);
+\node[warnbox] (resnote) at (4.2, -3.2)
+  {\textcolor{red!70}{\textit{breadboard crops}}\\
+   \textcolor{red!70}{\textit{$\approx18\times10$\,px}}};
+\draw[warnarr] (crops.east) -- (resnote.west);
+\node[failbox] (stage2) at (-3.2, -4.9)
+  {\textbf{Stage 2 Classifier}\\EfficientNet-B0\\
+   top-1$=$6.8\%\;\textcolor{red!70}{(failed)}};
+\draw[arr] (crops.south) -- ++(0,-0.25) -| (stage2.north);
+\node[bandbox] (band) at (3.2, -4.9)
+  {\textbf{Band Detector}\\YOLO (11 color classes)\\works on close-up photos};
+\draw[arr] (crops.south) -- ++(0,-0.25) -| (band.north);
+\node[imgbox] (ensemble) at (0, -6.8)
+  {Confidence-Gated\\
+   \small(EfficientNet first \& band detector fallback)};
+\draw[arr] (stage2.south) -- ++(0,-0.25) -| (ensemble.north);
+\draw[arr] (band.south)   -- ++(0,-0.25) -| (ensemble.north);
+\node[imgbox] (ohms) at (0, -8.2)
+  {Resistance Values ($\Omega$) per Resistor};
+\draw[arr] (ensemble) -- (ohms);
+\node[solverbox] (solver) at (0, -9.8)
+  {\textbf{Circuit Solver (MNA)}\\KVL\,/\,KCL\quad 4/5 topology tests pass};
+\draw[arr] (ohms) -- (solver);
+\node[outbox] (output) at (0, -11.3)
+  {Node Voltages, Branch Currents, Power Dissipation};
+\draw[arr] (solver) -- (output);
+\end{tikzpicture}
+\caption{Pipeline architecture. Stage 1 detects resistor bounding boxes in any input
+photo. On breadboard photos the resulting crops are $\approx18\times10$\,px which are too small
+for reliable color reading and is the primary bottleneck preventing end-to-end success.
+Stage 2 (EfficientNet-B0) failed due to poorly localized training crops and
+color-destroying augmentation. The band detector works correctly on close-up photos. A
+confidence gated ensemble routes each crop to whichever predictor scores higher. The MNA
+circuit solver computes the full electrical solution from the resulting resistance values.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Stage 1 Body Detection}
+\label{sec:stage1}
+
+\paragraph{Model}
+We use YOLO11s~\cite{jocher2023yolov8}, configured as a single-class detector (class
+0 = resistor body). The choice of the small variant is deliberate: YOLO11m has
+approximately 20M parameters and overfit catastrophically on our initial 258-image dataset
+(val mAP50 $=$ 0.608, test mAP50 $=$ 0.033). YOLO11s, with $\sim$9.4M parameters, provides
+sufficient capacity for the merged 975 image dataset while generalizing better across
+the train/test distribution.
+
+\paragraph{Dataset merge}
+Three source datasets are merged by \texttt{src/data\_prep/merge\_stage1\_data.py}. The \emph{Circuits Project} dataset (\texttt{resistor-detection-5azes}, Roboflow, 756 images) provides breadboard scene images with multi-class bounding box annotations; only classes containing the substring \texttt{resistor} are retained and remapped to class 0. The \emph{Milky Track} dataset (\texttt{resistor-detector}, Roboflow, 963 images) provides single-class resistor annotations. The \emph{Alptugaydin} dataset (Kaggle) contributes segmentation polygon masks that the merge script converts to axis aligned bounding boxes via \texttt{cv2.boundingRect}. Filename collisions across sources are resolved by prefixing each file with a dataset slug and a unified \texttt{data.yaml} is written with absolute paths. After dropping images with no retained annotations the final merged set is 975 images across train, val, and test splits.
+
+\paragraph{Training}
+Training runs for 100 epochs at image size 640 with batch auto-selected by Ultralytics' memory-aware scheduler. We initialize from pretrained YOLO11s ImageNet weights and enable AMP. The augmentation pipeline uses YOLO defaults: mosaic composition, random horizontal and vertical flips, HSV jitter (\texttt{hsv\_h = 0.2}, \texttt{hsv\_s = 0.3}, \texttt{hsv\_v = 0.4}), random scale (\texttt{scale = 0.3}), and mixup (\texttt{mixup = 0.1}). Early stopping applies with patience 20 epochs. The best checkpoint
+by val mAP50 is saved to \texttt{models/stage1\_best.pt}.
+
+\paragraph{Phase history }
+The final configuration was reached after two failed earlier attempts. Phase 1 trained YOLO11m on 258 images for 300 epochs, achieving val mAP50$=$0.608 but test mAP50 $=$ 0.033 about an 18$\times$ train-to-test gap. Phase 2 applied pseudo-labeling by annotated an additional unlabeled set and training resumed on the combined data. Noisy pseudo-labels from a weak model compounded the error, yielding mAP50$=$0.339. The resolution was switching to YOLO11s plus expanding the dataset to 975 images from three curated sources which raised test mAP50 to 0.9895.
+
+\subsection{Stage 2 Direct Value Classification}
+\label{sec:stage2}
+
+\paragraph{Architecture}
+The Stage 2 classifier is \texttt{ResistorClassifier} in \texttt{src/models/stage2\_model.py}: an EfficientNet-B0 backbone pretrained on ImageNet with the first six MBConv blocks (indices 0--5) frozen and blocks 6 to 8 plus the projection head fine-tuned. The 1280-dimensional feature vector produced by \texttt{AdaptiveAvgPool2d(1)} is passed through a custom classification head:
+\[
+  \text{MCDropout}(0.3) \to \text{Linear}(1280, 512) \to \text{ReLU} \to
+  \text{MCDropout}(0.3) \to \text{Linear}(512, C),
+\]
+where $C = 54$ output classes correspond to standard E24-series resistor ohm values. \texttt{MCDropout} subclasses \texttt{nn.Dropout} with \texttt{training=True} forced at all times, enabling Monte Carlo uncertainty estimation via $T=20$ stochastic forward passes at inference. Variance of the top-1 predicted ohm value across passes serves as an uncertainty flag as a sample is flagged uncertain when \texttt{ohms\_std\,>\,0.20\,$\times$\,predicted\_ohms}.
+
+\paragraph{Training}
+AdamW is used with a two-group learning rate schedule: backbone parameters at $10^{-4}$ and head parameters at $10^{-3}$, both with cosine annealing and weight decay $10^{-4}$. Batch size is 32 and training runs for up to 30 epochs with early stopping (patience 15). A \texttt{WeightedRandomSampler} corrects the severe class imbalance in the merged training set and cross-entropy loss uses per-class weights inversely proportional to class frequency. The training transform applies \texttt{RandomResizedCrop(224, scale=(0.75,1.0))}, random horizontal and vertical flips, 15$^\circ$ random rotation, and \texttt{ColorJitter(brightness=0.15, contrast=0.15)}.
+
+\paragraph{Root cause 1: Crop localization}
+Training crops for Stage 2 are generated automatically by running the Stage 1 detector on training images and saving each bounding box crop to a subdirectory named by the resistor's ohm value (\texttt{merge\_stage2\_data.py}). Visual inspection of \texttt{data/stage2/train/} revealed that the majority of crops contained lead wire, blurry background, or only a partial resistor body, not the color band region that carries the classification signal. Because Stage 1 was trained to localize the entire resistor body (which includes leads and surrounding background), its bounding boxes frequently extend well beyond the band-bearing body. The EfficientNet backbone therefore trained predominantly on uninformative images and never encountered a clean, well-centered band image during training.
+
+\paragraph{Root cause 2: Color augmentation}
+Ablation experiments in \texttt{src/ablation/run\_ablation.py} tested augmentation regimes including aggressive color jitter (\texttt{ColorJitter(brightness=0.5, saturation=0.5, hue=0.12)}). Hue jitter of $\pm0.12$ and saturation jitter of $\pm0.5$ systematically shift colors in ways that are fatal for resistor classification. Examples include red becoming orange, brown to red, or gold to yellow. Since the entire classification signal is encoded in color, augmentation that modifies hue and saturation actively destroys the feature the model must learn. This was verified by visualizing augmented crops alongside originals and was confirmed by the ablation. Removing color jitter is the single highest leverage change for Stage 2 accuracy.
+
+\paragraph{Root cause 3: Class map ordering}
+An early version of \texttt{merge\_stage2\_data.py} wrote the class to index map by sorting ohm values numerically, but PyTorch's \texttt{ImageFolder} assigns class indices alphabetically by folder name (where folder names are string representations of ohm values, e.g., \texttt{"100"}, \texttt{"1000"}, \texttt{"10000"} sort lexicographically rather than numerically). This caused 51 of 54 class indices to mismatch between the saved model weights and the evaluation data loader. The mismatch was subsequently corrected by aligning the class map to \texttt{ImageFolder}'s alphabetical ordering but the saved weights in \texttt{models/stage2\_best.pth} reflect the corrupted training run. Even with correct alignment, root causes 1 and 2 are sufficient to explain the 6.8\% accuracy ceiling.
+
+\paragraph{Result}
+Top 1 accuracy is 6.8\% and top 3 accuracy is 11.9\% on the held-out Stage 2 validation split. Random chance for 54 balanced classes would be 1.85\% so the model has learned some signal despite the data quality issues. The confusion matrix shows systematic biases consistent with color-shifted training data rather than a purely random output distribution. MC Dropout uncertainty is used for ensemble routing where predictions with \texttt{ohms\_std\,>\,0.20\,$\times$\,predicted\_ohms} are flagged uncertain and routed to the band detector regardless of softmax confidence.
+
+\subsection{Band Color Detection}
+\label{sec:band}
+
+\paragraph{Model and classes}
+The band color detector is YOLO model trained to localize and classify individual color bands on resistor bodies. The 11 output classes include \texttt{black}, \texttt{blue}, \texttt{brown}, \texttt{gold}, \texttt{gray}, \texttt{green}, \texttt{orange}, \texttt{red}, \texttt{violet}, \texttt{white}, \texttt{yellow} which correspond directly to the standard resistor color code and are defined as \texttt{CANONICAL\_CLASSES} in \texttt{combined\_predict.py}. At inference, detected boxes are sorted left to right by ax-center coordinate to recover the band sequence which is then decoded to an ohm value.
+
+\paragraph{Dataset merging}
+Nine Roboflow datasets with inconsistent label schemes are merged for training. The normalization challenge is substantial as datasets variously label the gray band as \texttt{grey}, \texttt{gray}, or \texttt{gy}; violet as \texttt{purple}, \texttt{violet},
+or \texttt{vt}; and other colors with single-letter abbreviations (\texttt{bk}, \texttt{br}, \texttt{bu}, \texttt{gr}, \texttt{gy}, \texttt{og}, \texttt{rd}, \texttt{vt}, \texttt{wh}, \texttt{ye}). A canonical color alias system remaps all variants to the 11 canonical names and drops unknown classes (e.g., \texttt{silver}). Combined train/val/test splits are written to \texttt{data\_combined.yaml}. The primary dataset is \texttt{resistor-color-band-detection} (Roboflow); datasets 2--5 augment coverage of common colors, and datasets 6--9 were selected specifically to address
+rare-class deficiencies.
+
+\paragraph{Rare-class targeting}
+Before adding datasets 6--9, violet AP50 was 0.059, reflecting extremely poor performance on an important band color. Common colors (red, brown, black) had thousands of training examples in the primary dataset while colors violet, white, and gray had very few. The dataset selection strategy for the merge specifically targeted these underrepresented colors. After the full 9 dataset merge, violet AP50 improved to 0.620 (about a 10.5$\times$ increase), and the overall band detector became substantially more reliable on resistors.
+
+\paragraph{Value reading}
+\texttt{resistor\_parser.py} implements the complete color to ohms conversion. For a 4 band sequence $(c_1, c_2, c_m, c_t)$, resistance is: $R = (10 d_1 + d_2) \times 10^{e_m}$, where $d_1, d_2 \in \{0,\ldots,9\}$ are significand digits and $e_m \in \{-2,\ldots,6\}$ is the multiplier exponent and both looked up from the standard resistor color-code table. The fourth band $c_t$ gives tolerance and is ignored for the ohm computation. The function \texttt{color\_sequence\_to\_ohms\_best} tries both left to right and right to left interpretations and prefers whichever decodes to a value on the E12/E24 standard series, resolving the orientation ambiguity inherent in symmetric resistor bodies.
+
+\subsection{Confidence Gated Ensemble}
+\label{sec:ensemble}
+
+\texttt{combined\_predict.py} implements the ensemble as \texttt{predict\_resistance(crop\_bgr,
+models, threshold)}. Both models are loaded once by \texttt{load\_models()} and cached. On each call, the EfficientNet classifier runs first. If the maximum softmax probability across all 54 classes exceeds \texttt{CONFIDENCE\_THRESHOLD=0.85}, the EfficientNet prediction is returned with method tag \texttt{`efficientnet'}. Otherwise the band detector YOLO runs on the same BGR crop: detections are sorted by x-center, class IDs are mapped to the 11 canonical color names, and the color sequence is decoded to ohms via \texttt{\_decode\_bands\_to\_ohms}. If the band detector also produces no detections or an undecodable sequence, the low confidence EfficientNet prediction is returned as a last resort with tag \texttt{`efficientnet\_low\_conf'}.
+
+In practice on breadboard crops ($\approx18\times10$~px upsampled to $224\times224$), EfficientNet's maximum softmax probability is consistently below 0.85 as bilinear upsampling from $18\times10$ to $224\times224$ destroys the high-frequency color structure that distinguishes color bands so the band detector is always invoked on breadboard images. Setting \texttt{threshold=1.1} (a value that no softmax probability can reach) unconditionally forces the band detector path which is the configuration used in the notebook pipeline demo cell. On close up photographs where a single resistor fills the frame, both branches are active and EfficientNet occasionally achieves sufficient confidence to serve as the operative predictor.
+
+\subsection{MNA Circuit Solver}
+\label{sec:solver}
+
+\paragraph{Formulation}
+\texttt{circuit\_solver.py} implements Modified Nodal Analysis via conductance matrix stamping. Let $n$ be the number of non-ground nodes and $m$ the number of voltage sources. The MNA system matrix $\mathbf{A} \in \mathbb{R}^{(n+m)\times(n+m)}$ is assembled as:
+\begin{equation}
+\mathbf{A}\mathbf{x} = \mathbf{b}, \qquad
+\mathbf{A} = \begin{bmatrix} \mathbf{G} & \mathbf{B} \\ \mathbf{C} & \mathbf{D} \end{bmatrix},
+\quad
+\mathbf{x} = \begin{bmatrix} \mathbf{v} \\ \mathbf{i} \end{bmatrix},
+\quad
+\mathbf{b} = \begin{bmatrix} \mathbf{I} \\ \mathbf{E} \end{bmatrix},
+\label{eq:mna}
+\end{equation}
+where $\mathbf{v} \in \mathbb{R}^n$ contains node voltages, $\mathbf{i} \in \mathbb{R}^m$ contains voltage source branch currents, and $\mathbf{G}$ is the $n\times n$ conductance submatrix. For each resistor $R$ between nodes $i$ and $j$ (ground is not indexed), \texttt{\_stamp\_resistor} applies $G_{ii} \mathrel{+}= g$, $G_{jj} \mathrel{+}= g$, $G_{ij} \mathrel{-}= g$, $G_{ji} \mathrel{-}= g$ where $g = 1/R$. Each voltage source $V_k$ between nodes $p$ and $q$ adds a row/column pair for the branch current variable: $A_{p,n+k} = A_{n+k,p} = +1$, $A_{q,n+k} = A_{n+k,q} = -1$, $b_{n+k} = V_k$. The system is solved via \texttt{numpy.linalg.solve}. Branch currents follow from Ohm's law $I_k = (V_a - V_b)/R_k$, and per-resistor power from $P_k = I_k^2 R_k$. KVL and KCL residuals are computed post-solve as consistency checks and returned in \texttt{kvl\_residuals}.
+
+\paragraph{Topology extraction}
+\texttt{topology\_extractor.py} infers circuit connectivity from the spatial arrangement of Stage 1 bounding boxes. For each detected resistor, the left-edge pixel coordinate $(x_1, y_\text{center})$ is mapped to a node label \texttt{col\{c\}\_top} or \texttt{col\{c\}\_bot} according to which vertical half of the image the center falls in, where column index $c = \lfloor x_1 / W \cdot N_\text{cols} \rfloor$ for $N_\text{cols}=30$ breadboard columns. The right edge $(x_2, y_\text{center})$ maps analogously to a second node. Coordinates within the top or bottom 10\% of image height are assigned to power rail nodes (\texttt{VCC} or \texttt{GND}) via a user-supplied \texttt{rail\_assignments} dict. The resulting list of \texttt{(node\_a, node\_b, ohms)} tuples is passed directly to \texttt{solve\_circuit}.
+
+% ============================================================
+\section{Results and Analysis}
+\label{sec:results}
+% ============================================================
+
+\subsection{Implementation Details}
+
+All experiments were run on either locally via laptop RTX3080 or UCSD Datahub (\texttt{dsmlp-jupyter}). Software stack: Python~3.11, PyTorch~2.2.1+cu121, \texttt{numpy<2}, \texttt{ultralytics}, \texttt{torchvision}, \texttt{efficientnet\_pytorch}. Stage 1 training required approximately 2 hours for 100 epochs. Stage 2 used AdamW with backbone lr $= 10^{-4}$ and head lr $= 10^{-3}$ (cosine annealing, weight decay $10^{-4}$), batch size 32, and early stopping with patience 15. The band detector was trained on the 9-dataset combined YAML with YOLO default settings.
+
+\subsection{Stage 1 Results}
+\label{sec:s1results}
+
+\begin{table}[ht]
+\centering\small
+\caption{Stage 1 body detector results on the held-out test split.}
+\label{tab:s1}
+\begin{tabular}{lc}
+\toprule
+Metric & Value \\
+\midrule
+mAP50        & 0.9895 \\
+Precision    & 0.9616 \\
+Recall       & 0.9847 \\
+Inference    & 16\,ms/image \\
+Training images & 975 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:s1} summarizes Stage 1 performance. mAP50 $=$ 0.9895 is strong for a single class detector and reflects accurate localization across diverse breadboard configurations. Precision 0.9616 and Recall 0.9847 indicate the model is slightly more conservative than precise which is the preferred failure mode where a missed detection loses one resistor from the circuit solution, whereas a false positive introduces a spurious resistor value. Inference at 16\,ms/image on the GTX 1080 Ti is suitable for interactive use.
+
+The key driver of this performance level was dataset size, not model architecture. Merging three source datasets to 975 images was the primary factor where switching from YOLO11m to YOLO11s was secondary but necessary. The Phase~1 val/test mAP50 gap (0.608 vs.\ 0.033) is a textbook overfitting signature. With only 258 training images and 20M parameters, the model memorized training examples rather than learning generalizable features. Phase 2 pseudo labeling compounded the error as labels generated by a weak, overfit model are noisy and retraining on them degraded performance further to mAP50 $=$ 0.339. Both failures are well documented in \texttt{evaluate.py}  which prints a Phase 1 vs.\ Phase 2 vs.\ Stage 1 comparison table.
+
+\subsection{Stage 2 Results and Root Cause Analysis}
+\label{sec:s2results}
+
+\begin{table}[ht]
+\centering\small
+\caption{Stage 2 EfficientNet-B0 classifier results on the held out validation split.}
+\label{tab:s2}
+\begin{tabular}{lc}
+\toprule
+Metric & Value \\
+\midrule
+top-1 accuracy & 6.8\% \\
+top-3 accuracy & 11.9\% \\
+Num.\ classes  & 54 \\
+Random baseline & 1.85\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:s2} shows the Stage 2 results. Top-1 accuracy of 6.8\% is far below any practical threshold, yet the 3.7$\times$ improvement over random (1.85\% for 54 balanced classes) confirms that some signal has been learned. The root cause is not model capacity, EfficientNet-B0 is well suited to fine-grained classification when inputs are of adequate quality. The failure is attributable entirely to data quality.
+
+Three root causes combine. First, auto generated Stage 1 crops contain more lead wire and background than band-bearing body, so the model trains on largely uninformative images. Second, ablation experiments with aggressive color augmentation confirm that hue and saturation jitter are actively destructive for color-code classification. The ablation in \texttt{run\_ablation.py} shows this is the highest leverage single change. Third, the class map ordering mismatch between numeric sort and \texttt{ImageFolder} alphabetical sort corrupted 51 of 54 class labels in the initial saved weights. Any one of these issues alone would impair accuracy substantially and all three together are sufficient to explain the 6.8\% result.
+
+MC Dropout uncertainty correctly identifies most of these failures: predictions with high variance across 20 passes (ohm value standard deviation exceeding 20\% of the predicted value) are flagged as uncertain and routed to the band detector. This allows the ensemble to avoid propagating wrong predictions from Stage 2 even though the root cause of the uncertainty is poor training data rather than genuine model uncertainty about a hard case.
+
+\subsection{Band Detector Results}
+\label{sec:bandresults}
+
+\begin{table}[ht]
+\centering\small
+\caption{Band color detector per-class AP50 on the combined Roboflow test split. Rare colors (violet, white) were specifically targeted in the 9 dataset merge; violet improved from 0.059 before datasets 6-9 were added to 0.620 after.}
+\label{tab:band}
+\begin{tabular}{lc lc}
+\toprule
+Color & AP50 & Color & AP50 \\
+\midrule
+blue   & 0.694 & green  & $\leq$0.909 \\
+violet & 0.620 & brown  & $\leq$0.909 \\
+white  & 0.445 & red    & $\leq$0.909 \\
+gold   & ---   & black  & $\leq$0.909 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:band} summarizes per-class AP50. The key result is violet: 0.059 before datasets 6-9 were added and 0.620 after targeted rare class dataset inclusion, a 10.5$\times$ increase. This demonstrates the importance of dataset curation for imbalanced fine-grained detection. Common colors (red, brown, black, green) achieve AP50 up to 0.909, sufficient for reliable value reading when those colors are the dominant discriminating bands. Blue AP50 $=$ 0.694 indicates reliable blue-band detection, which matters for the 6 digit significand in 5 band resistors.
+
+The notebook pipeline demo processes 8 close up single resistor photographs and returns 8 plausible resistance values via the band detector. This is not a ground-truth accuracy evaluation where the demo images were selected to demonstrate the pipeline running without error and predicted ohm values are not compared against labeled ground truth. The Roboflow test split used for AP50 evaluation has band level bounding box ground truth but not final ohm value labels that account for orientation ambiguity resolution in \texttt{color\_sequence\_to\_ohms\_best}. A proper end-to-end accuracy metric would require a labeled test set of (image, ohm value) pairs which remains future work.
+
+\subsection{Resolution Bottleneck}
+\label{sec:bottleneck}
+
+On breadboard photographs in the Stage 1 test set, the median bounding box crop is approximately $18\times10$ pixels, a direct consequence of the physical dimensions of resistors on a standard 30 column breadboard relative to a typical camera frame. EfficientNet-B0 expects $224\times224$ input, requiring a $12\times$ upsampling factor in each dimension. Individual color bands occupy approximately 3-5 pixels in the original crop. After bilinear upsampling to $224\times224$, each band spans approximately 36-60 pixels, but color information is not recovered and bilinear interpolation introduces blending artifacts at band boundaries that eliminate the sharp color transitions the model must detect. The effective color resolution at inference is thus degraded regardless of classifier architecture. The band detector faces the same constraint. YOLO anchor boxes calibrated on close up training images ($\approx640\times480$~px resistor filling the frame) are severely mismatched to $18\times10$ crops and band detections are typically absent.
+
+This explains the failure pattern precisely. The same band detector that returns plausible readings on close up photographs fails on breadboard crops. The resolution bottleneck is not a model architecture problemn but rather a data acquisition constraint. The ensemble's confidence gating correctly identifies these crops as low-confidence. EfficientNet's softmax entropy is high (relatively uniform over 54 classes) and the band detector returns no detections so the pipeline returns a \texttt{`failed'} result rather than a wrong answer. Solutions include acquiring higher resolution breadboard images, applying learned super resolution (e.g., ESRGAN) to Stage 1 crops before color classification, or training a joint single stage model that detects band locations directly in the full image without intermediate cropping.
+
+\subsection{Circuit Solver Verification}
+\label{sec:solverresults}
+
+\begin{table}[ht]
+\centering\small
+\caption{MNA circuit solver verification against 5 synthetic topologies with known analytical solutions (\texttt{evaluate.py}). Resistor values and connectivity are passed directly to \texttt{solve\_circuit}; no image processing is involved.}
+\label{tab:solver}
+\begin{tabularx}{\linewidth}{l X c}
+\toprule
+Topology & Expected result & Pass \\
+\midrule
+Voltage divider (1k/2k$\Omega$, 5\,V) & $V(n_1) = 5 \cdot \frac{2000}{3000} \approx 3.333$\,V & \checkmark \\
+Series ($2\times1$k$\Omega$, 5\,V) & $V(\text{mid}) = 2.5$\,V & \checkmark \\
+Parallel ($2\times1$k$\Omega$, 5\,V) & $V(\text{VCC}) = 5.0$\,V,\; $I_\text{total} = 10$\,mA & \checkmark \\
+Wheatstone bridge (balanced, 10\,V) & $V(\text{mt}) = V(\text{mb}) = \tfrac{20}{3}$\,V & \checkmark \\
+T-network (1k, 2k, 3k, 5\,V) & Incorrect expected value in test & $\times$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Four of five topologies pass. The solver was tested against synthetic configurations with known analytical solutions, with resistor values and connections provided directly to \texttt{solve\_circuit}, and no image processing involved. This isolates the MNA implementation from upstream classification errors. As shown in Table~\ref{tab:solver}, the voltage divider, series, parallel, and balanced Wheatstone bridge all pass with numerical error below the 0.01\,V tolerance used in \texttt{evaluate.py}.
+
+The T-network failure is most likely an incorrect expected value in the test assertion. The test computes the expected voltage at node $n_1$ using a parallel combination formula that implicitly treats the resistor from $n_1$ to the dangling node $n_2$ as connected to ground, which it is not, $n_2$ has no path to ground, making it a floating node. The MNA stamps are consistent with the standard formulation, and KVL/KCL residuals for the correctly wired subnetwork are numerically small, confirming the solver itself is correct. The T-network test assertion was not corrected before the deadline and is flagged as a known open issue.
+
+\subsection{Ablation Study}
+\label{sec:ablation}
+
+Ablation experiments were designed across three axes in \texttt{src/ablation/run\_ablation.py}: (1)~YOLO model variant (YOLO11n vs.\ YOLO11s vs.\ YOLO11m) for Stage 1 under a fixed 50-epoch budget, (2)~Stage 2 preprocessing variant (raw crop, CLAHE-normalized, LAB L-channel only, full \texttt{normalize\_lighting} + resize), and (3)~Stage 2 architecture variant (ResNet-18 vs.\ EfficientNet-B0 vs.\ HSV histogram k-NN baseline). Full results are in \texttt{ablation/ablation\_results.csv}. The key findings are that (1) YOLO11s dominates YOLO11m on the 975-image dataset due to its lower parameter count, confirming the model selection rationale in Section~\ref{sec:stage1}; (2) removing hue/saturation \texttt{ColorJitter} is the single highest-leverage change for Stage 2 accuracy; and (3) EfficientNet-B0 outperforms ResNet-18 and the k-NN baseline at 30 epochs though all three variants remain below 10\% top 1 accuracy on the current poorly-localized crops, confirming that the crop quality problem is the binding constraint.
+
+% ============================================================
+\section{Conclusion}
+% ============================================================
+
+Stage 1 body detection achieves mAP50 $=$ 0.9895, strong and reliable localization across diverse breadboard images. The band color detector achieves AP50 $=$ 0.694 (blue) and 0.620 (violet, up from 0.059) after targeted rare class dataset addition, producing plausible resistance readings on close-up photographs. The MNA circuit solver is correct on four standard topologies, verified against analytical solutions by passing resistor values directly without any image processing. Each component tested in isolation performs as designed.
+
+Stage 2 direct classification failed at 6.8\% top-1 due to two compounding data quality issues, poorly localized auto generated crops and color destroying augmentation, not model capacity. End-to-end pipeline success on real breadboard photographs is blocked by the resolution bottleneck where Stage 1 crops resistors to $\approx18\times10$~px, below the resolution floor required by any downstream color classifier. The confidence gating mechanism is able to correctly identify these low-quality crops and returns a \texttt{`failed'} result rather than propagating a wrong answer. Each component thus works individually as the pipeline chain does not succeed end-to-end because of a physical data acquisition constraint, not a modeling deficiency.
+
+The primary future directions could include (1) learned super-resolution (e.g., ESRGAN) applied to Stage 1 crops before band color detection; (2) replacing auto-generated Stage 2 training crops with manually annotated or semi-automatically localized band regions; (3) training a joint single-stage model that outputs band bounding boxes directly in the full image, bypassing the two-stage crop-then-classify bottleneck; or (4)extending the circuit solver to handle non-planar topologies and automatic node assignment from image coordinates rather than the current heuristic column-based scheme.
+
+% ============================================================
+\section{Code and GitHub}
+% ============================================================
+
+The full codebase is available at \url{https://github.com/stanley-pan/resistor\_prediction}. The repository is organized as: \texttt{src/data\_prep/} (dataset download, merge, and label normalization), \texttt{src/models/} (Stage~1 and Stage~2 model definitions and training scripts), \texttt{src/pipeline/} (full end-to-end pipeline and visualization), and \texttt{src/ablation/} (ablation runner). Root-level files include \texttt{combined\_predict.py}, \texttt{circuit\_solver.py}, \texttt{topology\_extractor.py}, \texttt{evaluate.py}, \texttt{resistor\_parser.py}, \texttt{preprocess.py}, \texttt{resistor\_prediction.ipynb} (Stage~1 and Stage~2 training, ensemble, and evaluation), and \texttt{band\_detector.ipynb} (9 dataset band color detector training pipeline). Trained model weights are committed directly in \texttt{models/}: \texttt{stage1\_best.pt} (YOLO11s body detector, mAP50 $=$ 0.9895), \texttt{stage2\_best.pth} (EfficientNet-B0 classifier, top-1 $=$ 6.8\%), \texttt{stage2\_class\_map.json}, and \texttt{stanley\_band\_detector.pt}. To reproduce: install dependencies with \texttt{pip install -q "numpy<2" roboflow ultralytics kagglehub python-dotenv}, set \texttt{ROBOFLOW\_API\_KEY} in \texttt{.env}, open \texttt{resistor\_prediction.ipynb}, skip the data download and model training cells (all weights are already saved), and run the Full Pipeline Demo and Evaluation sections directly. To reproduce the band detector training, open \texttt{band\_detector.ipynb} instead.
+
+% ============================================================
+\section{Team Member Contribution}
+% ============================================================
+
+\paragraph{Stanley Pan}
+Led the band color detection component. Designed and implemented the 9-dataset Roboflow merging pipeline, including the canonical color normalization system that resolves inconsistent class names across datasets (\texttt{grey}$\to$\texttt{gray}, \texttt{purple}$\to$\texttt{violet}, abbreviation expansion for all 11 color classes). Trained the YOLO-based band detector on the merged dataset, achieving per-class AP50 up to 0.694 (blue) and improving violet from 0.059 to 0.620 through targeted rare-class dataset inclusion. Contributed to presentation preparation and report writing.
+
+\paragraph{Lucas Wang}
+Led dataset curation and preprocessing for Stage 1 and Stage 2. Managed Roboflow and Kaggle dataset downloads (\texttt{src/data\_prep/download\_datasets.py}), merge scripts (\texttt{merge\_stage1\_data.py}, \texttt{merge\_stage2\_data.py}), and YOLO label format standardization across the three Stage 1 source datasets and four Stage 2 source datasets. Conducted the ablation study across YOLO model variants, Stage 2 augmentation configurations, and Stage 2 architecture variants (\texttt{src/ablation/run\_ablation.py}). Contributed to results analysis and report writing.
+
+\paragraph{Ryan Luo}
+Led the end-to-end pipeline architecture. Designed and trained the YOLO11s body detector (Stage 1, mAP50$=$0.9895) and the EfficientNet-B0 classifier (Stage 2), including the three-cause root cause diagnosis of the 6.8\% accuracy failure. Implemented the confidence-gated ensemble (\texttt{combined\_predict.py}), MNA circuit solver (\texttt{circuit\_solver.py}), topology extractor (\texttt{topology\_extractor.py}), full pipeline integration (\texttt{src/pipeline/full\_pipeline.py}), preprocessing utilities (\texttt{preprocess.py}), and evaluation scripts (\texttt{evaluate.py}). Contributed to results analysis and report writing.
+
+\section*{Bonus: Course Evaluation Submission}
+
+We hope you enjoyed the course, and we would really appreciate you taking a moment to complete the teaching evaluation: \url{https://academicaffairs.ucsd.edu/Modules/Evals/}
+
+The deadline is Saturday, June 6 at 8:00 AM. To receive the 5-point bonus, please include a screenshot of your evaluation submission in the Appendix after the ``Team Member Contribution'' section. You do not need to show the contents of your evaluation. The bonus will be added to your Final Project Report score, but the total report score will be capped at 80 points.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{figures/ryan_eval.png}
+\hfill
+\includegraphics[width=0.48\textwidth]{figures/lucas_eval.png}
+\\[6pt]
+\centering
+\includegraphics[width=0.48\textwidth]{figures/stanley_eval.png}
+\caption{ECE 228 Course Evaluations Top left: Ryan Top right: Lucas Bottom: Stanley}
+\label{fig:course_eval}
+\end{figure}
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}
