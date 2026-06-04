@@ -1,6 +1,6 @@
 \documentclass{article}
 
-\usepackage[preprint]{neurips_2026}
+\usepackage[final]{neurips_2026}
 
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
@@ -43,7 +43,7 @@ We build a three stage computer vision pipeline that detects resistors in photog
 % ============================================================
 
 \paragraph{Motivation}
-Reading resistor values from breadboard photographs is tedious and prone to errors. Manual identification requires memorizing resistor color codes, controlled lighting, and careful attention to band order and color. These conditions may rarely hold in a real lab setting and that fail entirely at scale. An automated system that takes a photograph and returns resistance values and circuit behavior would accelerate prototyping and debugging workflows in electronics education and engineering. This is the motivating goal of this work: to produce a fully automated pipeline from photograph to circuit solution, requiring no human color interpretation.
+Using the color bands to read the value of a resistor is tedious and prone to errors, especially when there are multiple in a circuit. Manual identification requires memorizing resistor color codes, controlled lighting, and careful attention to band order and color. These conditions may rarely hold in a real lab setting and don’t exist in most practical settings. An automated system that takes a photograph and returns resistance values and circuit behavior would accelerate prototyping and debugging workflows in electronics education and engineering, and may be extremely useful for detecting errors in automatic manufacturing. This is the motivating goal of this work: to produce a fully automated pipeline from photograph to circuit solution, requiring no human color interpretation.
 
 \paragraph{Obstacles}
 The task presents several compounding difficulties. Resistors can vary in size, orientation, body color, and number of bands. The discriminating signal—narrow colored bands a few millimeters wide can easily be confused. Bands of color and red are perceptually similar under warm lighting as are orange and gold under exposure variation. On a crowded breadboard, resistor bodies occupy only a small fraction of the image and crops produced by a body detector may be too small for any downstream color classifier to operate reliably. Label heterogeneity across public datasets (\texttt{grey} vs.\ \texttt{gray}, \texttt{purple} vs.\ \texttt{violet}, single letter abbreviations) further complicates training from multiple sources. These challenges compound as a system that is separately competent at detection, color reading, and circuit solving may still fail if detection crops are below the resolution floor required by the color reader.
@@ -182,7 +182,7 @@ Training runs for 100 epochs at image size 640 with batch auto-selected by Ultra
 by val mAP50 is saved to \texttt{models/stage1\_best.pt}.
 
 \paragraph{Phase history }
-The final configuration was reached after two failed earlier attempts. Phase 1 trained YOLO11m on 258 images for 300 epochs, achieving val mAP50$=$0.608 but test mAP50 $=$ 0.033 about an 18$\times$ train-to-test gap. Phase 2 applied pseudo-labeling by annotated an additional unlabeled set and training resumed on the combined data. Noisy pseudo-labels from a weak model compounded the error, yielding mAP50$=$0.339. The resolution was switching to YOLO11s plus expanding the dataset to 975 images from three curated sources which raised test mAP50 to 0.9895.
+The final configuration was reached after two failed earlier attempts. Phase 1 trained YOLO11m on 258 images for 300 epochs, achieving val mAP50$=$0.608 but test mAP50 $=$ 0.033 about an 18$\times$ train-to-test gap. Phase 2 applied pseudo-labeling by annotating an additional unlabeled set and training resumed on the combined data. Noisy pseudo-labels from a weak model compounded the error, yielding mAP50$=$0.339. The resolution was switching to YOLO11s plus expanding the dataset to 975 images from three curated sources which raised test mAP50 to 0.9895.
 
 \subsection{Stage 2 Direct Value Classification}
 \label{sec:stage2}
@@ -261,7 +261,7 @@ where $\mathbf{v} \in \mathbb{R}^n$ contains node voltages, $\mathbf{i} \in \mat
 
 \subsection{Implementation Details}
 
-All experiments were run on either locally via laptop RTX3080 or UCSD Datahub (\texttt{dsmlp-jupyter}). Software stack: Python~3.11, PyTorch~2.2.1+cu121, \texttt{numpy<2}, \texttt{ultralytics}, \texttt{torchvision}, \texttt{efficientnet\_pytorch}. Stage 1 training required approximately 2 hours for 100 epochs. Stage 2 used AdamW with backbone lr $= 10^{-4}$ and head lr $= 10^{-3}$ (cosine annealing, weight decay $10^{-4}$), batch size 32, and early stopping with patience 15. The band detector was trained on the 9-dataset combined YAML with YOLO default settings.
+All experiments were run on either locally via laptop RTX3080 as well as UCSD Datahub (\texttt{dsmlp-jupyter}). Software stack: Python~3.11, PyTorch~2.2.1+cu121, \texttt{numpy<2}, \texttt{ultralytics}, \texttt{torchvision}, \texttt{efficientnet\_pytorch}. Stage 1 training required approximately 2 hours for 100 epochs. Stage 2 used AdamW with backbone lr $= 10^{-4}$ and head lr $= 10^{-3}$ (cosine annealing, weight decay $10^{-4}$), batch size 32, and early stopping with patience 15. The band detector was trained on the 9-dataset combined YAML with YOLO default settings.
 
 \subsection{Stage 1 Results}
 \label{sec:s1results}
@@ -340,7 +340,7 @@ The notebook pipeline demo processes 8 close up single resistor photographs and 
 
 On breadboard photographs in the Stage 1 test set, the median bounding box crop is approximately $18\times10$ pixels, a direct consequence of the physical dimensions of resistors on a standard 30 column breadboard relative to a typical camera frame. EfficientNet-B0 expects $224\times224$ input, requiring a $12\times$ upsampling factor in each dimension. Individual color bands occupy approximately 3-5 pixels in the original crop. After bilinear upsampling to $224\times224$, each band spans approximately 36-60 pixels, but color information is not recovered and bilinear interpolation introduces blending artifacts at band boundaries that eliminate the sharp color transitions the model must detect. The effective color resolution at inference is thus degraded regardless of classifier architecture. The band detector faces the same constraint. YOLO anchor boxes calibrated on close up training images ($\approx640\times480$~px resistor filling the frame) are severely mismatched to $18\times10$ crops and band detections are typically absent.
 
-This explains the failure pattern precisely. The same band detector that returns plausible readings on close up photographs fails on breadboard crops. The resolution bottleneck is not a model architecture problemn but rather a data acquisition constraint. The ensemble's confidence gating correctly identifies these crops as low-confidence. EfficientNet's softmax entropy is high (relatively uniform over 54 classes) and the band detector returns no detections so the pipeline returns a \texttt{`failed'} result rather than a wrong answer. Solutions include acquiring higher resolution breadboard images, applying learned super resolution (e.g., ESRGAN) to Stage 1 crops before color classification, or training a joint single stage model that detects band locations directly in the full image without intermediate cropping.
+This explains the failure pattern precisely. The same band detector that returns plausible readings on close up photographs fails on breadboard crops. The resolution bottleneck is not a model architecture problem but rather a data acquisition constraint. The ensemble's confidence gating correctly identifies these crops as low-confidence. EfficientNet's softmax entropy is high (relatively uniform over 54 classes) and the band detector returns no detections so the pipeline returns a \texttt{`failed'} result rather than a wrong answer. Solutions include acquiring higher resolution breadboard images, applying learned super resolution (e.g., ESRGAN) to Stage 1 crops before color classification, or training a joint single stage model that detects band locations directly in the full image without intermediate cropping.
 
 \subsection{Circuit Solver Verification}
 \label{sec:solverresults}
@@ -379,7 +379,7 @@ Stage 1 body detection achieves mAP50 $=$ 0.9895, strong and reliable localizati
 
 Stage 2 direct classification failed at 6.8\% top-1 due to two compounding data quality issues, poorly localized auto generated crops and color destroying augmentation, not model capacity. End-to-end pipeline success on real breadboard photographs is blocked by the resolution bottleneck where Stage 1 crops resistors to $\approx18\times10$~px, below the resolution floor required by any downstream color classifier. The confidence gating mechanism is able to correctly identify these low-quality crops and returns a \texttt{`failed'} result rather than propagating a wrong answer. Each component thus works individually as the pipeline chain does not succeed end-to-end because of a physical data acquisition constraint, not a modeling deficiency.
 
-The primary future directions could include (1) learned super-resolution (e.g., ESRGAN) applied to Stage 1 crops before band color detection; (2) replacing auto-generated Stage 2 training crops with manually annotated or semi-automatically localized band regions; (3) training a joint single-stage model that outputs band bounding boxes directly in the full image, bypassing the two-stage crop-then-classify bottleneck; or (4)extending the circuit solver to handle non-planar topologies and automatic node assignment from image coordinates rather than the current heuristic column-based scheme.
+The primary future directions could include (1) learned super-resolution (e.g., ESRGAN) applied to Stage 1 crops before band color detection; (2) replacing auto-generated Stage 2 training crops with manually annotated or semi-automatically localized band regions; (3) training a joint single-stage model that outputs band bounding boxes directly in the full image, bypassing the two-stage crop-then-classify bottleneck; or (4) extending the circuit solver to handle non-planar topologies and automatic node assignment from image coordinates rather than the current heuristic column-based scheme.
 
 % ============================================================
 \section{Code and GitHub}
